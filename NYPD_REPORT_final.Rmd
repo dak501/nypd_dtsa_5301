@@ -1,3 +1,10 @@
+# For this rmd to run, packages tidyverse, forecast, and lmtest is needed.
+#
+# on your R client prompt do the ff:
+#
+# install.packages(c("tidyverse", "forecast", "lmtest"))
+
+
 ---
 title: "NYPD Shooting Incident Data Report"
 author: "Derek Kirsch"
@@ -47,8 +54,6 @@ For this rmd to run, packages tidyverse, forecast, and lmtest is needed.
 on your R client prompt do the ff:
 
 install.packages(c("tidyverse", "forecast", "lmtest"))
-RUN on the R console:
-install.packages(c("tidyverse",  "forecast", "lmtest"))
 
 
 ## IMPORT NYPD DATA
