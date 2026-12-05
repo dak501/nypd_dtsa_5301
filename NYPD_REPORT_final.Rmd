@@ -1,0 +1,425 @@
+---
+title: "NYPD Shooting Incident Data Report"
+author: "Derek Kirsch"
+date: "2026-11-10"
+output:
+  html_document: default
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE)
+library (tidyverse)
+library (lubridate)
+library(nlme)
+library(forecast)
+library(lmtest)
+
+# helper function for surm_df
+sumr_helper <- function(x,y) {
+    y %>% summarise(
+                    unique_keys = n_distinct(.data[[x]]),
+                   total_rows = n(),
+                   missing_keys = sum(is.na(.data[[x]]))
+    )}
+
+# function to create table of summaries for unique keys, total rows, and missing values
+sumr_df <- function(xx) {
+  b <- map (colnames(xx),sumr_helper,y = xx)
+  b_df <- bind_rows(b)
+  b_df <- b_df %>%  mutate(column_name = colnames(a), .before = 1)
+  b_df
+}
+
+```
+With regards to NYPD shooting incidents, summer months do have a higher incident rate than do winter months.  We can conjecture as to the underlying reasons, summer months do have summer schooling breaks and vacation time, the warmer summer months is more conducive to outdoor and night out activities.  So here we will look a the relationship of shooting incident rates to outside temperature. 
+<br><br>
+In this paper, we will look at the relationship using data on average monthly temperature in central park to the overall monthly number of shooting incidents occuring over one month.  
+
+notes:
+
+source for NYPD data has been extracted from https://data.cityofnewyork.us/api/v3/views/833y-fsy8/export.csv?accessType=DOWNLOAD and saved on this repsitory as nypd_export.csv
+
+source for temperature data is https://www.ncei.noaa.gov/access/monitoring/climate-at-a-glance/city/time-series/USW00094728/tavg/1/0/2000-2024?base_prd=true&begbaseyear=2000&endbaseyear=2024 and saved on this repository as temperature_data.csv
+
+For this rmd to run, packages tidyverse, forecast, and lmtest is needed.
+
+on your R client prompt do the ff:
+
+install.packages(c("tidyverse", "forecast", "lmtest"))
+RUN on the R console:
+install.packages(c("tidyverse",  "forecast", "lmtest"))
+
+
+## IMPORT NYPD DATA
+
+```{r import,echo=TRUE}
+
+# URL for data importing
+url_in <- "https://raw.githubusercontent.com/dak501/nypd_dtsa_5301/refs/heads/main/nypd_export.csv"
+
+a <- read_csv(url_in,show_col_types = FALSE)
+#a <- read_csv("nypd_export.csv",show_col_types = FALSE)
+
+temp_url_in <- "https://raw.githubusercontent.com/dak501/nypd_dtsa_5301/refs/heads/main/temperature_data.csv"
+temps <- read_csv(temp_url_in,show_col_types = FALSE)
+#temps <- read_csv("temperature_data.csv",show_col_types = FALSE)
+
+```
+
+glimpse of raw Historic NYPD data
+
+```{r tidy1, echo=FALSE}
+glimpse(a)
+```
+glimpse of raw teperature data
+```{r tidy1b, echo=FALSE}
+glimpse(temps)
+
+```
+
+## TIDY UP
+
+convert OCCUR_DATE column from <chr> to <date> and drop Latitude, Longitude, Lon_Lat columns as XCOORD YCOORD will be used instead for geo data and then tidy up temperature data, fixe Date as type <date> and Dep_Ave as 'departure from average'
+```{r tidy2, echo=TRUE}
+a <- a %>%  mutate(OCCUR_DATE = mdy(OCCUR_DATE)) %>% select (-c(LOC_OF_OCCUR_DESC,JURISDICTION_CODE,LOC_CLASSFCTN_DESC,LOCATION_DESC,PERP_AGE_GROUP,PERP_SEX,PERP_RACE,Latitude,Longitude)) %>% select(-last_col())
+
+temps <- temps %>% mutate(Date=ymd(paste0(Date,"01"))) %>% 
+  rename(temp_diff_from_avg=`Departure from Average`) %>% rename(Ave_Temp=Value)
+
+glimpse (temps)
+```
+
+# Look at data 
+glimpse of nypd shooting data and a summary table of missing fields and number of unique values per column
+```{r tidy3}
+glimpse(a)
+# summary shooting data table has no missing value 
+print (sumr_df(a), n = 21)
+
+```
+
+glimpse of temperature data 
+```{r tidy4}
+
+# ave monthly temperature since year 2000
+glimpse(temps) #print(temps,n=300)
+```
+
+note: Historic data date range is from 2006 to 2024
+```{r tidy5}
+a %>%
+  summarise(
+    min_date = min(OCCUR_DATE, na.rm = TRUE),
+    max_date = max(OCCUR_DATE, na.rm = TRUE)
+  ) %>% print()
+```
+
+## summary table of incidents
+create a summary table of incidents per month
+```{r tidy6, echo=TRUE,warning=FALSE,message=FALSE}
+a_cnt <- a %>%
+  group_by(year = year(OCCUR_DATE), mo = month(OCCUR_DATE)) %>%
+  summarise(total_incidents = n_distinct(INCIDENT_KEY)) %>%
+  mutate(Date = make_date(year, mo, 1))%>% arrange(Date)
+
+glimpse (a_cnt)
+
+
+```
+
+combine ave monthly teperature data with summary table of number of incidentes per month 
+```{r tidy7, echo=TRUE}
+#combine
+combined <- a_cnt %>%
+  left_join(
+    temps,
+    by = c("Date" = "Date")) %>% mutate(season = case_when(mo %in% c(12, 1, 2)  ~ "Winter",
+                                  mo %in% c(3, 4, 5)   ~ "Spring",
+                                  mo %in% c(6, 7, 8)   ~ "Summer",
+                                  mo %in% c(9, 10, 11) ~ "Fall")
+    ) %>% mutate(holidays = case_when(mo %in% c(12, 1)  ~ 1,
+                                  mo %in% c(2, 3, 4, 5, 6, 7, 8,9 , 10, 11) ~ 0)) %>% mutate(time_index = (year-2006)*12+mo)
+```
+
+## glimpse of final tidy data
+
+
+```{r tidy8}
+glimpse (combined) 
+
+```
+**year** -- year of data<br>
+**mo**  -- month<br>
+**total_incidents** -- number of incidents in year/month<br>
+**Date** -- year/month in date form (dated 1st day of month)       
+**Ave_Temp** -- the ave temp for that month       
+**season** -- season of month (category: Spring, Summer, Fall, Winter)    
+**holidays** -- December and January (holidays==1,else==0)
+**time_index** -- incremental index for the data (for use with arima)<br>
+ <br><br><br>
+
+## VISUALIZE
+
+build summary table with sum of total incidents by month of year and ave temp by month of year for graph
+```{R VISUALIZE,echo=TRUE}
+
+combined_by_month <- combined %>% group_by(mo) %>% summarise(mo_ave_incidents = mean(total_incidents),mo_ave_temp = mean(Ave_Temp)) %>%  mutate(mo_name = factor(month.abb[mo], levels = month.abb))
+
+print (combined_by_month,n=228)
+```
+
+
+## overlay graph of ave temp and total incidents by month (2006-2024)
+
+Here we see a similar between temp and number of shooting incidents through a yearly seasonal cycle by taking the averages of temp by the month (temp scaled by 1.75x)<br><br>
+```{R VISUALIZE2}
+
+scale <- 1.75
+ggplot(combined_by_month, aes(x = mo_name, y = mo_ave_incidents)) +
+  geom_bar(stat = "identity") + 
+  geom_line(aes(y = mo_ave_temp*scale , group = 1), color = "red", linewidth = 1) +
+  geom_point(aes(y = mo_ave_temp*scale), color = "red", size = 2) +
+  labs(
+    title = "Average Total Incidents by month vs. Average Temperature",
+    y = "Average Total Monthly Incidents (bar), Avg Temperature (red line)",
+    x = "Month") + theme_minimal()
+```
+
+## Scatter plot of incidents (color by season)
+
+we note the number of incidents increase as temp increases, hence higher temps and higher incidents in summer, lowest in winter, Fall and spring in between. (Each dot represents one month between 2006 and 2024, colored by season)
+```{r VISUALIZE3}
+
+ggplot(combined, aes(x = total_incidents, y = Ave_Temp,color=season)) +
+  geom_point(size = 2, alpha = 0.7) +
+  labs(
+    title = "Scatter plot of Total Incidents vs. Average Temperature",
+    x = "Total Monthly Incidents",
+    y = "Average Temperature (°F)"
+  ) +
+  theme_minimal()
+```
+## MODELING
+
+we have here is a simple linear model.  We see with multiple R-square of 0.376 that 37.6% of the variation of the number of incidents per month incident can be explained by the monthly avg temperature.  Not a very good fit, but temperature looks to be a correlating factor to the rate of shooting incidents in NYC!!!  
+
+```{r Model}
+
+model <- lm(total_incidents ~ Ave_Temp, data = combined)
+
+summary(model)
+
+```
+
+### *Elevator pitch question #1: 1. Does the association be merely seasonal variation, or does the outside temperature can actually affect the number of shooting incidents?*
+<br><br><br>
+
+Let's see whether deviations from the seasonal incident average (incident_diff_from_avg) are related to corresponding deviations from the seasonal temperature average (temp_diff_from_avg).  Table:
+```{r extend1, echo=TRUE}
+a_cnt2 <- a %>%
+  group_by(year = year(OCCUR_DATE), mo = month(OCCUR_DATE)) %>%
+  summarise(
+    total_incidents = n_distinct(INCIDENT_KEY),
+    .groups = "drop"
+  ) %>%
+  mutate(Date = make_date(year, mo, 1)) %>%
+  arrange(Date) %>%
+  # Group by calendar month (1-12) to compute seasonal baselines
+  group_by(mo) %>%
+  mutate(
+    monthly_avg = mean(total_incidents, na.rm = TRUE),
+    incident_diff_from_avg = total_incidents - monthly_avg
+  ) %>%
+  ungroup()
+
+combined2 <- a_cnt2 %>%
+  left_join(
+    temps,
+    by = c("Date" = "Date")) %>% mutate(time_index = (year-2006)*12+mo) %>% mutate(holidays = case_when(mo %in% c(12, 1)  ~ 1,
+                                  mo %in% c(2, 3, 4, 5, 6, 7, 8,9 , 10, 11) ~ 0))
+
+glimpse (combined2)
+```
+
+....then evaluate the relationship using correlation or a regression model.
+```{r extend1b}
+fit_dev_olm <- lm(incident_diff_from_avg ~ temp_diff_from_avg, data = combined2)
+summary(fit_dev_olm)
+
+acf (residuals(fit_dev_olm))
+
+```
+
+simple lm (incident_diff_from_avg ~ temp_diff_from_avg) shows no significance at all!
+
+plot the number of incidents and seasonal monthly avg over years... see a similar cycle...
+```{r extend1c}
+
+ggplot(combined2, aes(x = time_index, y = total_incidents)) +
+  geom_bar(stat = "identity") + 
+  geom_line(aes(y = Ave_Temp*scale , group = 1), color = "red", linewidth = 1) +
+  geom_point(aes(y = Ave_Temp*scale), color = "red", size = 2) +
+  labs(
+    title = "Average Total Incidents by month vs. Average Temperature",
+    y = "Average Total Monthly Incidents (bar), Avg Temperature (red line)",
+    x = "Month") + theme_minimal()
+```
+
+<br><br>AUTOCORRELATION exists, use gls (generalized least squares) on incident_diff_from_avg ~ temp_diff_from_avg
+```{r extend2, echo=TRUE}
+fit_dev_gls <- gls(
+  incident_diff_from_avg ~ temp_diff_from_avg,
+  data = combined2,
+  correlation = corARMA(p = 1, q = 1, form = ~ time_index),
+  method = "ML"
+)
+summary(fit_dev_gls)
+
+# Calculate RMSE and MAE
+res_dev_gls <- residuals(fit_dev_gls, type = "response")
+rmse_dev_gls <- sqrt(mean(res_dev_gls^2))
+mae_dev_gls  <- mean(abs(res_dev_gls))
+
+c(RMSE = rmse_dev_gls, MAE = mae_dev_gls)
+
+AIC(fit_dev_olm,fit_dev_gls)
+acf(residuals(fit_dev_gls))
+```
+
+
+lets try gls with total_incidents ~ Ave_Temp
+```{r extend2b, echo=TRUE}
+
+# Model 2: Temperature, independent errors
+g2 <- gls(
+  total_incidents ~ Ave_Temp,
+  data = combined2,
+  correlation = corARMA(p = 1, q = 1, form = ~ time_index),
+  method = "ML"
+)
+
+summary (g2)
+
+
+# Calculate RMSE and MAE
+res_g2 <- residuals(g2, type = "response")
+rmse_g2 <- sqrt(mean(res_g2^2))
+mae_g2  <- mean(abs(res_g2))
+
+c(RMSE = rmse_g2, MAE = mae_g2)
+
+
+AIC(model,g2)
+acf (residuals(g2))
+
+
+```
+
+
+
+
+### while trying to answer #1, we have question *#2 Can we use temperature to predict the number of shootings?*
+<br><br><br>
+
+## Prediction Forcast with seasonal ARIMA.
+
+
+```{r sarima,echo=TRUE}
+
+shooting_ts <- ts(
+  combined2$total_incidents,
+  start = c(2006, 1),
+  frequency = 12
+)
+fit_sarima <- auto.arima(
+  shooting_ts,
+  seasonal = TRUE,
+  stepwise = FALSE,
+  approximation = FALSE
+)
+
+summary(fit_sarima)
+coeftest(fit_sarima)
+checkresiduals(fit_sarima)
+
+
+
+shooting_diff_ts <- ts(
+  combined2$incident_diff_from_avg,
+  start = c(2006, 1),
+  frequency = 12
+)
+
+fit_diff_sarima <- auto.arima(
+  shooting_diff_ts,
+  seasonal = TRUE,
+  stepwise = FALSE,
+  approximation = FALSE
+)
+
+summary(fit_diff_sarima)
+coeftest(fit_diff_sarima)
+checkresiduals(fit_diff_sarima)
+```
+
+
+## Prediction forecast with ARIMAX
+
+```{r arimax,echo=TRUE}
+
+
+# Temperature as external regressor
+temp_xreg <- as.matrix(combined$Ave_Temp)
+
+fit_arimax <- auto.arima(
+  shooting_ts,
+  xreg = temp_xreg,
+  seasonal = TRUE,
+  stepwise = FALSE,
+  approximation = FALSE
+)
+
+summary(fit_arimax)
+coeftest(fit_arimax)
+checkresiduals(fit_arimax)
+
+# Temperature diff as external regressor
+temp_diff_xreg <- as.matrix(combined$temp_diff_from_avg)
+
+fit_diff_arimax <- auto.arima(
+  shooting_diff_ts,
+  xreg = temp_diff_xreg,
+  seasonal = TRUE,
+  stepwise = FALSE,
+  approximation = FALSE
+)
+
+summary(fit_diff_arimax)
+coeftest(fit_diff_arimax)
+checkresiduals(fit_diff_arimax)
+
+```
+
+### Model Accuracy & Diagnostics Summary
+
+| Model | Series Modeled | External Regressor | RMSE | MAE | AICc |
+| :--- | :--- | :--- | :---: | :---: | :---: |
+| `fit_sarima` | Raw counts | None | 18.43 | 13.72 | 1910.33 |
+| `fit_arimax` | Raw counts | `Ave_Temp` | 17.21 | 12.86 | 1950.39 |
+| `fit_diff_sarima` | Diff from monthly avg | None | 16.10 | 11.75 | 1920.59 |
+| **`fit_diff_arimax`** | **Diff from monthly avg** | **`temp_diff_from_avg`** | **15.46** | **11.43** | **1904.16** |
+
+### Conclusion
+
+* Firstly, In regards to question 2, *Can we use temperature to predict the number of shootings?* **Using temperature difference from the avg add predictive power:** That is, Including `temp_diff_from_avg` as an external regressor yields a statistically significant positive effect (p-value of 0.00001084), lowering MAE to **11.43** and RMSE to **15.46** while achieving the lowest AICc (**1904.16**).  So using temperature helped in prediting NYPD monthly shooting incident counts.
+
+* In regards to question 1, *can outside ambient temperature affect the rate of shooting incidents?*  In my opinion, yes, as it is natural with any human activity as it can affect the rate of people going outdoors and affect the probability of encounters that can lead to shooting incidents.  The report here only serves as an evidence to my claim, and yet I would not claim it to be definitive evidence.
+
+###  Bias
+
+* Grouping data by month reduces granularity that might have revealed more insights.
+
+* I did not look at other weather effects (rain, wind, snow) that are associate with temperature.
+
+* measured predictive power by training set MSRE / MAE.  Should separate data by training and testing set, which have not been done.
